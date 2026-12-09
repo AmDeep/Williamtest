@@ -3,9 +3,9 @@
   <head>
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
-    <meta name="description" content="A lightweight chat assistant grounded in your connected knowledge base.">
+    <meta name="description" content="Chat with William, Healthwise's diabetes education assistant.">
     <meta name="theme-color" content="#f4f6f8">
-    <title>Knowledge Chat</title>
+    <title>William | Healthwise</title>
     <link rel="stylesheet" href="/styles.css">
     <script src="/app.js" defer></script>
   </head>
@@ -13,24 +13,24 @@
     <main class="layout">
       <header class="topbar">
         <a class="brand" href="/" aria-label="Knowledge Chat home">
-          <span class="brand-mark" aria-hidden="true">K</span>
-          <span>Knowledge Chat</span>
+          <span class="brand-mark" aria-hidden="true">W</span>
+          <span>William <span class="brand-divider">|</span> Healthwise</span>
         </a>
         <button id="new-chat" class="new-chat" type="button">New chat</button>
       </header>
 
       <section class="chat-shell" aria-label="Chat assistant">
         <div class="chat-heading">
-          <p class="eyebrow">YOUR KNOWLEDGE ASSISTANT</p>
-          <h1>How can I help?</h1>
-          <p class="subheading">Ask a question. Connected knowledge is searched when available.</p>
+          <p class="eyebrow">HEALTHWISE DIABETES EDUCATION</p>
+          <h1>Hi, I’m William.</h1>
+          <p class="subheading">A supportive space to talk about diabetes and how you’re feeling.</p>
         </div>
 
         <div id="messages" class="messages" role="log" aria-live="polite" aria-relevant="additions">
           <article class="message assistant-message">
-            <div class="avatar" aria-hidden="true">K</div>
+            <div class="avatar" aria-hidden="true">W</div>
             <div class="message-content">
-              <p>Hello. What would you like to know?</p>
+              <p>What name would you like me to use? What type of diabetes do you have, and what medications are you taking?</p>
             </div>
           </article>
         </div>
@@ -44,7 +44,7 @@
               <path d="M4 12 20 4l-5 16-3-7-8-1Zm8 1 8-9" />
             </svg>
           </button>
-          <p class="privacy-note">This chat is not saved. Closing or refreshing this tab clears it.</p>
+          <p class="privacy-note">This chat clears when you close or refresh this tab.</p>
         </form>
       </section>
     </main>

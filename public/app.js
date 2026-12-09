@@ -19,7 +19,7 @@ function addMessage(role, text, sources = []) {
   const avatar = document.createElement("div");
   avatar.className = "avatar";
   avatar.setAttribute("aria-hidden", "true");
-  avatar.textContent = role === "user" ? "Y" : "K";
+  avatar.textContent = role === "user" ? "Y" : "W";
 
   const content = document.createElement("div");
   content.className = "message-content";
@@ -37,7 +37,9 @@ function addMessage(role, text, sources = []) {
 
     for (const source of sources) {
       const item = document.createElement("li");
-      const title = source.source || "Knowledge item";
+      const title = source.source
+        ? `${source.source}${source.page ? ` · page ${source.page}` : ""}`
+        : "Healthwise knowledge";
       let safeUrl;
       try {
         const parsed = new URL(title);
@@ -98,14 +100,61 @@ form.addEventListener("submit", async (event) => {
     const response = await fetch("/api/chat", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ messages: messages.slice(-12) }),
+      body: JSON.stringify({ messages: messages.slice(-20) }),
     });
-    const result = await response.json();
-    if (!response.ok) throw new Error(result.error || "The message could not be sent.");
+    if (!response.ok) {
+      const result = await response.json().catch(() => ({}));
+      throw new Error(result.error || "The message could not be sent.");
+    }
+    if (!response.body) throw new Error("The response stream was unavailable.");
 
-    messages.push({ role: "assistant", content: result.answer });
+    const paragraph = pending.querySelector(".message-content p");
+    let answer = "";
+    let sources = [];
+    let receivedDone = false;
+    const reader = response.body.getReader();
+    const decoder = new TextDecoder();
+    let buffer = "";
+
+    const handleEvent = (rawEvent) => {
+      const data = rawEvent.split(/\r?\n/)
+        .filter((line) => line.startsWith("data:"))
+        .map((line) => line.slice(5).trim())
+        .join("\n");
+      if (!data) return;
+      const event = JSON.parse(data);
+      if (event.type === "chunk") {
+        answer += event.text || "";
+        paragraph.textContent = answer;
+        pending.querySelector(".message-content").classList.remove("typing");
+        scrollToLatest();
+      } else if (event.type === "done") {
+        answer = event.message || answer;
+        sources = event.sources || [];
+        receivedDone = true;
+      } else if (event.type === "error") {
+        throw new Error(event.error || "The message could not be sent.");
+      }
+    };
+
+    while (true) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      buffer += decoder.decode(value, { stream: true });
+      let boundary;
+      while ((boundary = buffer.search(/\r?\n\r?\n/)) !== -1) {
+        const separator = buffer.slice(boundary).match(/^\r?\n\r?\n/)[0];
+        handleEvent(buffer.slice(0, boundary));
+        buffer = buffer.slice(boundary + separator.length);
+      }
+    }
+    buffer += decoder.decode();
+    if (buffer.trim()) handleEvent(buffer);
+    if (!receivedDone) throw new Error("William’s response ended before it was complete.");
+
+    messages.push({ role: "assistant", content: answer });
     pending.remove();
-    addMessage("assistant", result.answer, result.sources || []);
+    addMessage("assistant", answer, sources);
   } catch (error) {
     pending.remove();
     addMessage("assistant", error.message || "The message could not be sent.");
@@ -118,7 +167,7 @@ form.addEventListener("submit", async (event) => {
 newChatButton.addEventListener("click", () => {
   messages = [];
   messagesElement.replaceChildren();
-  addMessage("assistant", "Hello. What would you like to know?");
+  addMessage("assistant", "What name would you like me to use? What type of diabetes do you have, and what medications are you taking?");
   input.value = "";
   resizeInput();
   input.focus();

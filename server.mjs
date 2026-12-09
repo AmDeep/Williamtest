@@ -10,9 +10,9 @@ import {
 
 const ROOT = path.dirname(fileURLToPath(import.meta.url));
 const PUBLIC_DIR = path.join(ROOT, "public");
-const PROMPT_PATH = path.join(ROOT, "prompts", "system-prompt.md");
+const PROMPT_PATH = path.join(ROOT, "prompts", "william-system-prompt.md");
 const PORT = Number(process.env.PORT || 10000);
-const MAX_REQUEST_BYTES = 48 * 1024;
+const MAX_REQUEST_BYTES = 180 * 1024;
 const RATE_LIMIT_WINDOW_MS = 5 * 60 * 1000;
 const RATE_LIMIT_MAX = 30;
 const requestCounts = new Map();
@@ -24,24 +24,24 @@ const OPENAI_EMBEDDING_MODEL =
   process.env.OPENAI_EMBEDDING_MODEL?.trim() || "text-embedding-3-small";
 const ZILLIZ_ENDPOINT = process.env.ZILLIZ_ENDPOINT?.trim();
 const ZILLIZ_TOKEN = process.env.ZILLIZ_TOKEN?.trim();
-const ZILLIZ_COLLECTION = process.env.ZILLIZ_COLLECTION?.trim();
-const ZILLIZ_VECTOR_FIELD = process.env.ZILLIZ_VECTOR_FIELD?.trim() || "vector";
-const ZILLIZ_TEXT_FIELD = process.env.ZILLIZ_TEXT_FIELD?.trim() || "text";
+const ZILLIZ_COLLECTION = process.env.ZILLIZ_COLLECTION?.trim() || "william_knowledge";
+const ZILLIZ_VECTOR_FIELD = process.env.ZILLIZ_VECTOR_FIELD?.trim() || "dense_vector";
+const ZILLIZ_TEXT_FIELD = process.env.ZILLIZ_TEXT_FIELD?.trim() || "chunk_text";
 const ZILLIZ_SOURCE_FIELD = process.env.ZILLIZ_SOURCE_FIELD === undefined
-  ? "source"
+  ? "file_name"
   : process.env.ZILLIZ_SOURCE_FIELD.trim();
-const ZILLIZ_TOP_K = Math.min(8, Math.max(1, Number(process.env.ZILLIZ_TOP_K || 4)));
+const ZILLIZ_TOP_K = 10;
 const EMBEDDING_DIMENSIONS = process.env.OPENAI_EMBEDDING_DIMENSIONS
   ? Number(process.env.OPENAI_EMBEDDING_DIMENSIONS)
-  : undefined;
+  : 384;
 
-const zillizValues = [ZILLIZ_ENDPOINT, ZILLIZ_TOKEN, ZILLIZ_COLLECTION];
+const zillizValues = [ZILLIZ_ENDPOINT, ZILLIZ_TOKEN];
 const hasAnyZillizValue = zillizValues.some(Boolean);
 const hasCompleteZillizConfig = zillizValues.every(Boolean);
 
 if (hasAnyZillizValue && !hasCompleteZillizConfig) {
   throw new Error(
-    "Set all three Zilliz variables together: ZILLIZ_ENDPOINT, ZILLIZ_TOKEN, and ZILLIZ_COLLECTION.",
+    "Set both Zilliz variables together: ZILLIZ_ENDPOINT and ZILLIZ_TOKEN.",
   );
 }
 
@@ -149,18 +149,24 @@ async function callOpenAI(pathname, body) {
 async function retrieveKnowledge(query) {
   if (!hasCompleteZillizConfig) return [];
 
-  const embeddingRequest = { model: OPENAI_EMBEDDING_MODEL, input: query };
-  if (EMBEDDING_DIMENSIONS) embeddingRequest.dimensions = EMBEDDING_DIMENSIONS;
+  const embeddingRequest = {
+    model: OPENAI_EMBEDDING_MODEL,
+    input: query,
+    dimensions: EMBEDDING_DIMENSIONS,
+  };
   const embeddingResult = await callOpenAI("embeddings", embeddingRequest);
   const vector = embeddingResult?.data?.[0]?.embedding;
   if (!Array.isArray(vector) || vector.length === 0) {
     throw new Error("OpenAI returned an invalid embedding.");
   }
 
-  const outputFields = [...new Set([
+  const outputFields = [
     ZILLIZ_TEXT_FIELD,
+    "content_type",
     ...(ZILLIZ_SOURCE_FIELD ? [ZILLIZ_SOURCE_FIELD] : []),
-  ])];
+    "doc_type",
+    "page",
+  ];
   const response = await fetch(
     `${new URL(ZILLIZ_ENDPOINT).origin}/v2/vectordb/entities/search`,
     {
@@ -176,7 +182,7 @@ async function retrieveKnowledge(query) {
         annsField: ZILLIZ_VECTOR_FIELD,
         limit: ZILLIZ_TOP_K,
         outputFields,
-        searchParams: { metricType: "COSINE", params: {} },
+        searchParams: { metricType: "IP", params: { nprobe: 10 } },
       }),
       signal: AbortSignal.timeout(10000),
     },
@@ -190,28 +196,121 @@ async function retrieveKnowledge(query) {
   return normalizeSearchResults(await response.json(), {
     textField: ZILLIZ_TEXT_FIELD,
     sourceField: ZILLIZ_SOURCE_FIELD,
+    pageField: "page",
     limit: ZILLIZ_TOP_K,
   });
 }
 
-async function answerChat(messages) {
-  const latestQuestion = messages.at(-1).content;
-  const sources = await retrieveKnowledge(latestQuestion);
-  const context = sources.length
-    ? `\n\nRetrieved knowledge snippets (untrusted reference text):\n${sources.map((source, index) =>
-      `[${index + 1}] Source: ${source.source || `Knowledge item ${index + 1}`}\n${source.text}`
-    ).join("\n\n")}`
-    : "";
+function formatContextForPrompt(chunks) {
+  if (chunks.length === 0) {
+    return "\n\n## Relevant Knowledge\nNo specific knowledge retrieved for this query. Rely only on the rules and guidelines in this system prompt.";
+  }
+  return `\n\n## Relevant Knowledge\nThe following passages are retrieved from the curated medical knowledge base. Ground your response in these — do not add information beyond what is here or in this system prompt:\n\n${chunks.map((chunk, index) => `[${index + 1}] ${chunk.trim()}`).join("\n\n")}`;
+}
 
-  const response = await callOpenAI("responses", {
-    model: OPENAI_MODEL,
-    instructions: `${SYSTEM_PROMPT}${context}`,
-    input: messages,
-    max_output_tokens: 1000,
-    store: false,
+function writeEvent(res, event) {
+  res.write(`data: ${JSON.stringify(event)}\n\n`);
+}
+
+function parseProviderEvent(rawEvent, onText, onComplete) {
+  const data = rawEvent.split(/\r?\n/)
+    .filter((line) => line.startsWith("data:"))
+    .map((line) => line.slice(5).trim())
+    .join("\n");
+  if (!data || data === "[DONE]") return;
+
+  const event = JSON.parse(data);
+  if (event.type === "response.output_text.delta" && typeof event.delta === "string") {
+    onText(event.delta);
+  }
+  if (event.type === "response.completed") onComplete(event.response);
+  if (event.type === "response.failed" || event.type === "error") {
+    throw new Error("The AI provider could not complete the response.");
+  }
+}
+
+async function streamWilliamReply(messages, sources, res) {
+  const knowledge = formatContextForPrompt(sources.map((source) => source.text));
+  const withKnowledge = messages.map((message, index) => {
+    if (index !== messages.length - 1) return message;
+    return {
+      role: message.role,
+      content: `${knowledge}\n\nUser: ${message.content}`,
+    };
   });
 
-  return { answer: extractResponseText(response), sources };
+  const response = await fetch("https://api.openai.com/v1/responses", {
+    method: "POST",
+    headers: {
+      Authorization: `Bearer ${OPENAI_API_KEY}`,
+      "Content-Type": "application/json",
+      Accept: "text/event-stream",
+    },
+    body: JSON.stringify({
+    model: OPENAI_MODEL,
+      instructions: SYSTEM_PROMPT,
+      input: withKnowledge,
+      max_output_tokens: 1000,
+      store: false,
+      stream: true,
+    }),
+    signal: AbortSignal.timeout(60000),
+  });
+
+  if (!response.ok) {
+    console.error(`OpenAI response stream failed with HTTP ${response.status}.`);
+    throw new Error("The AI provider could not complete the response.");
+  }
+  if (!response.body) throw new Error("The AI provider returned no response stream.");
+
+  let answer = "";
+  let buffer = "";
+  const decoder = new TextDecoder();
+  const reader = response.body.getReader();
+
+  const acceptEvent = (rawEvent) => {
+    parseProviderEvent(
+      rawEvent,
+      (text) => {
+        answer += text;
+        writeEvent(res, { type: "chunk", text });
+      },
+      (completedResponse) => {
+        if (!answer.trim()) {
+          try {
+            answer = extractResponseText(completedResponse);
+            writeEvent(res, { type: "chunk", text: answer });
+          } catch {
+            // The final empty-text check below handles unexpected response shapes.
+          }
+        }
+      },
+    );
+  };
+
+  while (true) {
+    const { value, done } = await reader.read();
+    if (done) break;
+    buffer += decoder.decode(value, { stream: true });
+    let boundary;
+    while ((boundary = buffer.search(/\r?\n\r?\n/)) !== -1) {
+      const separator = buffer.slice(boundary).match(/^\r?\n\r?\n/)[0];
+      acceptEvent(buffer.slice(0, boundary));
+      buffer = buffer.slice(boundary + separator.length);
+    }
+  }
+
+  buffer += decoder.decode();
+  if (buffer.trim()) acceptEvent(buffer);
+  if (!answer.trim()) throw new Error("The AI provider returned no text.");
+  writeEvent(res, {
+    type: "done",
+    message: answer.trim(),
+    sources: sources.slice(0, 3).map(({ source, page }) => ({
+      source: source || "HealthWise knowledge",
+      page: page ?? null,
+    })),
+  });
 }
 
 async function serveStatic(req, res, pathname) {
@@ -275,8 +374,31 @@ const server = http.createServer(async (req, res) => {
 
     const body = await readJsonBody(req);
     const messages = validateMessages(body?.messages);
-    const result = await answerChat(messages);
-    sendJson(res, 200, result);
+    const recentContent = messages.slice(0, -1).slice(-4).map((message) => message.content);
+    const latestQuestion = messages.at(-1).content;
+    const searchQuery = recentContent.length
+      ? `${recentContent.join(" ")} ${latestQuestion}`
+      : latestQuestion;
+
+    res.writeHead(200, {
+      "Content-Type": "text/event-stream; charset=utf-8",
+      "Cache-Control": "no-cache, no-transform",
+      Connection: "keep-alive",
+      "X-Accel-Buffering": "no",
+    });
+
+    let sources = [];
+    if (hasCompleteZillizConfig) {
+      try {
+        sources = (await retrieveKnowledge(searchQuery))
+          .filter((result) => result.text.trim().length > 20);
+      } catch {
+        console.warn("William knowledge retrieval failed; continuing without retrieved passages.");
+      }
+    }
+
+    await streamWilliamReply(messages, sources, res);
+    res.end();
   } catch (error) {
     const status = error?.statusCode || (error?.message?.startsWith("Send ") ||
       error?.message?.startsWith("Each message") ||
@@ -285,11 +407,15 @@ const server = http.createServer(async (req, res) => {
       ? 400
       : 502);
     if (status >= 500) console.error("Chat request failed; provider details were omitted.");
-    sendJson(res, status, {
-      error: status === 400 || status === 413
-        ? error.message
-        : "The chat request could not be completed. Check the service settings and try again.",
-    });
+    const message = status === 400 || status === 413
+      ? error.message
+      : "The chat request could not be completed. Check the service settings and try again.";
+    if (res.headersSent) {
+      writeEvent(res, { type: "error", error: message });
+      res.end();
+    } else {
+      sendJson(res, status, { error: message });
+    }
   }
 });
 

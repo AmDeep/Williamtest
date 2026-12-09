@@ -6,15 +6,15 @@ import {
   validateMessages,
 } from "../lib/chat-core.mjs";
 
-test("chat history accepts user and assistant turns and keeps the latest twelve", () => {
-  const history = Array.from({ length: 14 }, (_, index) => ({
+test("chat history accepts up to twenty user and assistant turns", () => {
+  const history = Array.from({ length: 19 }, (_, index) => ({
     role: index % 2 === 0 ? "user" : "assistant",
     content: `message ${index}`,
   }));
   history.push({ role: "user", content: "latest" });
 
   const result = validateMessages(history);
-  assert.equal(result.length, 12);
+  assert.equal(result.length, 20);
   assert.equal(result.at(-1).content, "latest");
 });
 
@@ -39,25 +39,25 @@ test("response text is extracted from the Responses API message structure", () =
   assert.equal(output, "Answer text");
 });
 
-test("Zilliz search results are reduced to bounded text and safe labels", () => {
+test("William Zilliz chunks are reduced to bounded text and source metadata", () => {
   const rows = normalizeSearchResults({
     code: 0,
     data: [
-      { id: "1", text: "A useful paragraph", source: "https://example.org/page" },
-      { entity: { text: "Nested result", source: 42 } },
-      { text: "", source: "empty" },
+      { id: "1", text: "A useful paragraph that is long enough", file_name: "guide.pdf", page: 4 },
+      { entity: { text: "Another useful passage with sufficient length", file_name: 42, page: "bad" } },
+      { text: "short", file_name: "ignored.pdf" },
     ],
-  }, { textField: "text", sourceField: "source", limit: 2 });
+  }, { textField: "text", sourceField: "file_name", pageField: "page", limit: 2 });
 
   assert.deepEqual(rows, [
-    { text: "A useful paragraph", source: "https://example.org/page" },
-    { text: "Nested result", source: "" },
+    { text: "A useful paragraph that is long enough", source: "guide.pdf", page: 4 },
+    { text: "Another useful passage with sufficient length", source: "", page: null },
   ]);
 });
 
 test("Zilliz application-level errors are rejected", () => {
   assert.throws(() => normalizeSearchResults(
     { code: 1100, message: "Invalid search" },
-    { textField: "text", sourceField: "source", limit: 4 },
+    { textField: "text", sourceField: "file_name", pageField: "page", limit: 4 },
   ));
 });
