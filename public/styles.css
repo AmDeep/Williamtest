@@ -34,10 +34,19 @@ h1 { margin: 0; font-size: clamp(27px, 4vw, 36px); letter-spacing: -.045em; line
 .user-message .avatar { order: 2; color: #345f57; background: #d8e8e4; }
 .assistant-message .message-content { padding-top: 4px; }
 .typing { color: #7a888e; }
-.sources { margin-top: 13px; padding-top: 10px; border-top: 1px solid #e5e9eb; color: #69777d; font-size: 12px; }
-.sources-label { margin-bottom: 5px !important; font-size: 11px; font-weight: 700; }
-.sources ul { margin: 0; padding-left: 18px; }
-.sources a { color: #356b63; text-decoration-thickness: 1px; text-underline-offset: 2px; }
+.retrieval-status { margin-top: 11px; padding: 8px 10px; border-radius: 9px; color: #52636a; background: #eef2f3; font-size: 11px; line-height: 1.45; }
+.retrieval-retrieved { color: #285a52; background: #e7f1ee; }
+.retrieval-failed { color: #853b35; background: #f8ecea; }
+.retrieval-not_configured, .retrieval-no_results { color: #765b20; background: #f8f1df; }
+.sources { margin-top: 12px; padding-top: 10px; border-top: 1px solid #e5e9eb; color: #52636a; font-size: 12px; }
+.sources-label { margin: 0 0 3px !important; color: #34434a; font-size: 12px; font-weight: 700; }
+.sources-intro { margin: 0 0 9px !important; color: #78858a; font-size: 11px; line-height: 1.45; }
+.source-detail { margin: 0 0 7px; border: 1px solid #e0e6e8; border-radius: 10px; background: #fff; }
+.source-detail summary { padding: 9px 11px; color: #365f58; cursor: pointer; font-size: 12px; font-weight: 650; }
+.source-detail summary:hover { background: #f8fbfa; }
+.source-metadata { padding: 0 11px 8px; color: #7c888c; font-size: 10px; line-height: 1.5; }
+.source-passage { margin: 0 !important; padding: 9px 11px 11px; border-top: 1px solid #edf0f1; color: #39484e; background: #fbfcfc; font-size: 12px; line-height: 1.55; white-space: pre-wrap; overflow-wrap: anywhere; }
+.score-note { margin: 6px 0 0 !important; color: #899398; font-size: 10px; }
 .composer { position: relative; padding: 12px 56px 35px 15px; border: 1px solid #dce2e5; border-radius: 16px; background: #fff; box-shadow: 0 8px 25px rgb(24 42 50 / 5%); }
 .composer:focus-within { border-color: #9db9b2; box-shadow: 0 0 0 3px rgb(53 107 99 / 9%); }
 textarea { display: block; width: 100%; min-height: 31px; max-height: 150px; resize: none; border: 0; outline: 0; color: #19242c; background: transparent; font-size: 15px; line-height: 1.5; }

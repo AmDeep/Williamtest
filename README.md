@@ -9,7 +9,9 @@ It does not use a database or save chat messages. It does not include Healthwise
 - System prompt: the text in `prompts/william-system-prompt.md` is copied from `artifacts/api-server/src/lib/william-prompt.ts`.
 - Knowledge search: OpenAI `text-embedding-3-small`, 384 dimensions, followed by the configured Zilliz collection search.
 - Zilliz schema: collection `william_knowledge`, vector field `dense_vector`, text field `chunk_text`, and source metadata `content_type`, `file_name`, `doc_type`, and `page`.
-- Search settings: inner product (`IP`), `nprobe: 10`, top 10 chunks for prompt grounding, and the first 3 source labels displayed under the answer.
+- Search settings: inner product (`IP`), `nprobe: 10`, and up to 10 chunks for prompt grounding.
+- Evidence display: expands each passage actually sent to William, with filename, document type, content type, page, chunk ID, and the raw IP score when Zilliz returns those fields.
+- Retrieval state: the chat visibly reports successful retrieval, no matches, search failure, or missing Zilliz configuration.
 - Retrieval query: the latest question plus up to four previous chat messages, matching the current Healthwise chat's context-building behavior.
 - Streaming: assistant text appears as the response arrives.
 
@@ -73,7 +75,9 @@ npm test
 curl -i http://localhost:10000/healthz
 ```
 
-There are six offline tests for input validation, the streamed William chat flow, OpenAI response parsing, and Zilliz result parsing. They do not call the OpenAI or Zilliz services.
+There are six offline tests for input validation, the streamed William chat flow, evidence metadata, and Zilliz search failures. They do not call the OpenAI or Zilliz services.
+
+The displayed IP score is a raw inner-product similarity value, not a probability or calibrated confidence score.
 
 ## Security and operating limits
 

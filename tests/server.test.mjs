@@ -15,6 +15,7 @@ process.env.ZILLIZ_SOURCE_FIELD = "file_name";
 
 const realFetch = globalThis.fetch;
 const providerRequests = [];
+let simulateZillizFailure = false;
 
 globalThis.fetch = async (input, init = {}) => {
   const url = String(input);
@@ -25,11 +26,18 @@ globalThis.fetch = async (input, init = {}) => {
     return Response.json({ data: [{ embedding: Array(384).fill(0.125) }] });
   }
   if (url === "https://unit-test.serverless.example/v2/vectordb/entities/search") {
+    if (simulateZillizFailure) {
+      return Response.json({ code: 1100, message: "Mocked Zilliz failure" });
+    }
     return Response.json({
       code: 0,
       data: [{
+        id: "chunk-17",
+        distance: 0.9382,
         chunk_text: "HealthWise knowledge passage for diabetes education and support.",
         file_name: "william-guide.pdf",
+        doc_type: "guideline",
+        content_type: "application/pdf",
         page: 7,
       }],
     });
@@ -58,7 +66,17 @@ globalThis.fetch = async (input, init = {}) => {
 
 const { server } = await import("../server.mjs");
 
-test("chat streams William responses and searches the Healthwise Zilliz schema", async (t) => {
+function parseEvents(stream) {
+  return stream.split(/\r?\n\r?\n/)
+    .map((block) => block.split(/\r?\n/)
+      .find((line) => line.startsWith("data:"))
+      ?.slice(5)
+      .trim())
+    .filter(Boolean)
+    .map((data) => JSON.parse(data));
+}
+
+test("chat streams William responses, shows evidence, and flags failed Zilliz retrieval", async (t) => {
   await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
   t.after(async () => {
     globalThis.fetch = realFetch;
@@ -82,6 +100,20 @@ test("chat streams William responses and searches the Healthwise Zilliz schema",
   assert.match(stream, /Hi, I’m William\./);
   assert.match(stream, /"type":"done"/);
   assert.match(stream, /william-guide\.pdf/);
+  const events = parseEvents(stream);
+  const retrievalEvent = events.find((event) => event.type === "retrieval" && event.status !== "searching");
+  assert.deepEqual(retrievalEvent, { type: "retrieval", status: "retrieved", count: 1 });
+  const doneEvent = events.find((event) => event.type === "done");
+  assert.equal(doneEvent.retrievalStatus, "retrieved");
+  assert.deepEqual(doneEvent.sources[0], {
+    text: "HealthWise knowledge passage for diabetes education and support.",
+    source: "william-guide.pdf",
+    docType: "guideline",
+    contentType: "application/pdf",
+    page: 7,
+    chunkId: "chunk-17",
+    score: 0.9382,
+  });
 
   const embedding = providerRequests.find((request) => request.url.endsWith("/embeddings"));
   assert.equal(embedding.body.model, "text-embedding-3-small");
@@ -105,5 +137,23 @@ test("chat streams William responses and searches the Healthwise Zilliz schema",
   assert.equal(answer.body.store, false);
   assert.equal(answer.body.stream, true);
   assert.match(answer.body.input.at(-1).content, /## Relevant Knowledge/);
+  assert.match(answer.body.input.at(-1).content, /HealthWise knowledge passage for diabetes education and support\./);
   assert.match(answer.body.input.at(-1).content, /I feel overwhelmed about diabetes\./);
+
+  simulateZillizFailure = true;
+  const failedSearchResponse = await realFetch(`http://127.0.0.1:${address.port}/api/chat`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      messages: [{ role: "user", content: "How can I manage diabetes?" }],
+    }),
+  });
+  const failedEvents = parseEvents(await failedSearchResponse.text());
+  const failedRetrieval = failedEvents.find(
+    (event) => event.type === "retrieval" && event.status !== "searching",
+  );
+  assert.deepEqual(failedRetrieval, { type: "retrieval", status: "failed", count: 0 });
+  const failedDone = failedEvents.find((event) => event.type === "done");
+  assert.equal(failedDone.retrievalStatus, "failed");
+  assert.deepEqual(failedDone.sources, []);
 });

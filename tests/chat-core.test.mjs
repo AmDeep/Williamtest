@@ -39,25 +39,65 @@ test("response text is extracted from the Responses API message structure", () =
   assert.equal(output, "Answer text");
 });
 
-test("William Zilliz chunks are reduced to bounded text and source metadata", () => {
+test("William Zilliz chunks retain exact text and evidence metadata", () => {
   const rows = normalizeSearchResults({
     code: 0,
     data: [
-      { id: "1", text: "A useful paragraph that is long enough", file_name: "guide.pdf", page: 4 },
-      { entity: { text: "Another useful passage with sufficient length", file_name: 42, page: "bad" } },
+      {
+        id: "chunk-1",
+        distance: 0.91,
+        text: "A useful paragraph that is long enough",
+        file_name: "guide.pdf",
+        doc_type: "guideline",
+        content_type: "application/pdf",
+        page: 4,
+      },
+      {
+        entity: { text: "Another useful passage with sufficient length", file_name: 42, page: "bad" },
+      },
       { text: "short", file_name: "ignored.pdf" },
     ],
-  }, { textField: "text", sourceField: "file_name", pageField: "page", limit: 2 });
+  }, {
+    textField: "text",
+    sourceField: "file_name",
+    pageField: "page",
+    docTypeField: "doc_type",
+    contentTypeField: "content_type",
+    limit: 2,
+  });
 
   assert.deepEqual(rows, [
-    { text: "A useful paragraph that is long enough", source: "guide.pdf", page: 4 },
-    { text: "Another useful passage with sufficient length", source: "", page: null },
+    {
+      text: "A useful paragraph that is long enough",
+      source: "guide.pdf",
+      docType: "guideline",
+      contentType: "application/pdf",
+      page: 4,
+      chunkId: "chunk-1",
+      score: 0.91,
+    },
+    {
+      text: "Another useful passage with sufficient length",
+      source: "",
+      docType: "",
+      contentType: "",
+      page: null,
+      chunkId: "",
+      score: null,
+    },
   ]);
 });
 
 test("Zilliz application-level errors are rejected", () => {
   assert.throws(() => normalizeSearchResults(
     { code: 1100, message: "Invalid search" },
-    { textField: "text", sourceField: "file_name", pageField: "page", limit: 4 },
+    {
+      textField: "text",
+      sourceField: "file_name",
+      pageField: "page",
+      docTypeField: "doc_type",
+      contentTypeField: "content_type",
+      limit: 4,
+    },
   ));
 });

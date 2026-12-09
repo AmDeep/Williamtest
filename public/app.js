@@ -12,7 +12,23 @@ function scrollToLatest() {
   messagesElement.scrollTop = messagesElement.scrollHeight;
 }
 
-function addMessage(role, text, sources = []) {
+function retrievalMessage(status, count = 0) {
+  if (status === "retrieved") {
+    return `${count} Healthwise passage${count === 1 ? "" : "s"} retrieved and supplied to William.`;
+  }
+  if (status === "no_results") {
+    return "Zilliz search succeeded but found no matching passages. William was instructed not to use general medical knowledge.";
+  }
+  if (status === "failed") {
+    return "Zilliz search failed. This answer has no retrieved Healthwise evidence.";
+  }
+  if (status === "not_configured") {
+    return "Zilliz is not configured. This answer has no retrieved Healthwise evidence.";
+  }
+  return "";
+}
+
+function addMessage(role, text, sources = [], retrievalStatus = null) {
   const article = document.createElement("article");
   article.className = `message ${role === "user" ? "user-message" : "assistant-message"}`;
 
@@ -27,39 +43,52 @@ function addMessage(role, text, sources = []) {
   paragraph.textContent = text;
   content.append(paragraph);
 
-  if (sources.length > 0) {
+  if (role === "assistant" && retrievalStatus) {
+    const statusNote = document.createElement("div");
+    statusNote.className = `retrieval-status retrieval-${retrievalStatus}`;
+    statusNote.textContent = retrievalMessage(retrievalStatus, sources.length);
+    content.append(statusNote);
+  }
+
+  if (role === "assistant" && sources.length > 0) {
     const sourceBlock = document.createElement("div");
     sourceBlock.className = "sources";
     const label = document.createElement("p");
     label.className = "sources-label";
-    label.textContent = "Sources";
-    const list = document.createElement("ul");
+    label.textContent = "Retrieved evidence";
+    const intro = document.createElement("p");
+    intro.className = "sources-intro";
+    intro.textContent = "These are the exact passages supplied to William, with metadata returned by Zilliz.";
+    sourceBlock.append(label, intro);
 
-    for (const source of sources) {
-      const item = document.createElement("li");
-      const title = source.source
-        ? `${source.source}${source.page ? ` · page ${source.page}` : ""}`
-        : "Healthwise knowledge";
-      let safeUrl;
-      try {
-        const parsed = new URL(title);
-        if (parsed.protocol === "https:" || parsed.protocol === "http:") safeUrl = parsed.href;
-      } catch {
-        // Non-URL source labels are displayed as plain text.
-      }
-      if (safeUrl) {
-        const link = document.createElement("a");
-        link.href = safeUrl;
-        link.target = "_blank";
-        link.rel = "noopener noreferrer";
-        link.textContent = title;
-        item.append(link);
-      } else {
-        item.textContent = title;
-      }
-      list.append(item);
+    for (const [index, source] of sources.entries()) {
+      const details = document.createElement("details");
+      details.className = "source-detail";
+      const summary = document.createElement("summary");
+      summary.textContent = `Passage ${index + 1}${source.source ? ` · ${source.source}` : ""}`;
+
+      const metadata = document.createElement("div");
+      metadata.className = "source-metadata";
+      const metadataParts = [];
+      if (source.docType) metadataParts.push(`Document type: ${source.docType}`);
+      if (source.contentType) metadataParts.push(`Content type: ${source.contentType}`);
+      if (source.page != null) metadataParts.push(`Page: ${source.page}`);
+      if (source.chunkId) metadataParts.push(`Chunk ID: ${source.chunkId}`);
+      if (Number.isFinite(source.score)) metadataParts.push(`IP score: ${source.score.toFixed(4)}`);
+      metadata.textContent = metadataParts.join(" · ") || "Zilliz returned no document metadata.";
+
+      const passage = document.createElement("p");
+      passage.className = "source-passage";
+      passage.textContent = source.text;
+      details.append(summary, metadata, passage);
+      sourceBlock.append(details);
     }
-    sourceBlock.append(label, list);
+    if (sources.some((source) => Number.isFinite(source.score))) {
+      const scoreNote = document.createElement("p");
+      scoreNote.className = "score-note";
+      scoreNote.textContent = "IP score is Zilliz’s raw inner-product score, not a confidence percentage.";
+      sourceBlock.append(scoreNote);
+    }
     content.append(sourceBlock);
   }
 
@@ -111,6 +140,7 @@ form.addEventListener("submit", async (event) => {
     const paragraph = pending.querySelector(".message-content p");
     let answer = "";
     let sources = [];
+    let currentRetrievalStatus = null;
     let receivedDone = false;
     const reader = response.body.getReader();
     const decoder = new TextDecoder();
@@ -123,7 +153,10 @@ form.addEventListener("submit", async (event) => {
         .join("\n");
       if (!data) return;
       const event = JSON.parse(data);
-      if (event.type === "chunk") {
+      if (event.type === "retrieval") {
+        currentRetrievalStatus = event.status;
+        if (event.status === "searching") paragraph.textContent = "Searching Healthwise knowledge…";
+      } else if (event.type === "chunk") {
         answer += event.text || "";
         paragraph.textContent = answer;
         pending.querySelector(".message-content").classList.remove("typing");
@@ -131,6 +164,7 @@ form.addEventListener("submit", async (event) => {
       } else if (event.type === "done") {
         answer = event.message || answer;
         sources = event.sources || [];
+        currentRetrievalStatus = event.retrievalStatus || currentRetrievalStatus;
         receivedDone = true;
       } else if (event.type === "error") {
         throw new Error(event.error || "The message could not be sent.");
@@ -154,7 +188,7 @@ form.addEventListener("submit", async (event) => {
 
     messages.push({ role: "assistant", content: answer });
     pending.remove();
-    addMessage("assistant", answer, sources);
+    addMessage("assistant", answer, sources, currentRetrievalStatus);
   } catch (error) {
     pending.remove();
     addMessage("assistant", error.message || "The message could not be sent.");

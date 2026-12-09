@@ -197,6 +197,8 @@ async function retrieveKnowledge(query) {
     textField: ZILLIZ_TEXT_FIELD,
     sourceField: ZILLIZ_SOURCE_FIELD,
     pageField: "page",
+    docTypeField: "doc_type",
+    contentTypeField: "content_type",
     limit: ZILLIZ_TOP_K,
   });
 }
@@ -229,7 +231,7 @@ function parseProviderEvent(rawEvent, onText, onComplete) {
   }
 }
 
-async function streamWilliamReply(messages, sources, res) {
+async function streamWilliamReply(messages, sources, retrievalStatus, res) {
   const knowledge = formatContextForPrompt(sources.map((source) => source.text));
   const withKnowledge = messages.map((message, index) => {
     if (index !== messages.length - 1) return message;
@@ -306,10 +308,8 @@ async function streamWilliamReply(messages, sources, res) {
   writeEvent(res, {
     type: "done",
     message: answer.trim(),
-    sources: sources.slice(0, 3).map(({ source, page }) => ({
-      source: source || "HealthWise knowledge",
-      page: page ?? null,
-    })),
+    retrievalStatus,
+    sources,
   });
 }
 
@@ -387,17 +387,26 @@ const server = http.createServer(async (req, res) => {
       "X-Accel-Buffering": "no",
     });
 
+    writeEvent(res, { type: "retrieval", status: "searching" });
     let sources = [];
+    let retrievalStatus = "not_configured";
     if (hasCompleteZillizConfig) {
       try {
         sources = (await retrieveKnowledge(searchQuery))
           .filter((result) => result.text.trim().length > 20);
+        retrievalStatus = sources.length > 0 ? "retrieved" : "no_results";
       } catch {
         console.warn("William knowledge retrieval failed; continuing without retrieved passages.");
+        retrievalStatus = "failed";
       }
     }
+    writeEvent(res, {
+      type: "retrieval",
+      status: retrievalStatus,
+      count: sources.length,
+    });
 
-    await streamWilliamReply(messages, sources, res);
+    await streamWilliamReply(messages, sources, retrievalStatus, res);
     res.end();
   } catch (error) {
     const status = error?.statusCode || (error?.message?.startsWith("Send ") ||
