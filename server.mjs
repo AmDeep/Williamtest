@@ -3,6 +3,7 @@ import { readFile } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import {
+  mergeHybridSearchResults,
   extractResponseText,
   normalizeSearchResults,
   validateMessages,
@@ -26,6 +27,7 @@ const ZILLIZ_ENDPOINT = process.env.ZILLIZ_ENDPOINT?.trim();
 const ZILLIZ_TOKEN = process.env.ZILLIZ_TOKEN?.trim();
 const ZILLIZ_COLLECTION = process.env.ZILLIZ_COLLECTION?.trim() || "william_knowledge";
 const ZILLIZ_VECTOR_FIELD = process.env.ZILLIZ_VECTOR_FIELD?.trim() || "dense_vector";
+const ZILLIZ_SPARSE_VECTOR_FIELD = process.env.ZILLIZ_SPARSE_VECTOR_FIELD?.trim();
 const ZILLIZ_TEXT_FIELD = process.env.ZILLIZ_TEXT_FIELD?.trim() || "chunk_text";
 const ZILLIZ_SOURCE_FIELD = process.env.ZILLIZ_SOURCE_FIELD === undefined
   ? "file_name"
@@ -38,6 +40,7 @@ const EMBEDDING_DIMENSIONS = process.env.OPENAI_EMBEDDING_DIMENSIONS
 const zillizValues = [ZILLIZ_ENDPOINT, ZILLIZ_TOKEN];
 const hasAnyZillizValue = zillizValues.some(Boolean);
 const hasCompleteZillizConfig = zillizValues.every(Boolean);
+let sparseVectorFieldPromise;
 
 if (hasAnyZillizValue && !hasCompleteZillizConfig) {
   throw new Error(
@@ -146,20 +149,41 @@ async function callOpenAI(pathname, body) {
   return response.json();
 }
 
-async function retrieveKnowledge(query) {
-  if (!hasCompleteZillizConfig) return [];
-
-  const embeddingRequest = {
-    model: OPENAI_EMBEDDING_MODEL,
-    input: query,
-    dimensions: EMBEDDING_DIMENSIONS,
-  };
-  const embeddingResult = await callOpenAI("embeddings", embeddingRequest);
-  const vector = embeddingResult?.data?.[0]?.embedding;
-  if (!Array.isArray(vector) || vector.length === 0) {
-    throw new Error("OpenAI returned an invalid embedding.");
+async function resolveSparseVectorField() {
+  if (ZILLIZ_SPARSE_VECTOR_FIELD) return ZILLIZ_SPARSE_VECTOR_FIELD;
+  if (!sparseVectorFieldPromise) {
+    sparseVectorFieldPromise = (async () => {
+      const response = await fetch(
+        `${new URL(ZILLIZ_ENDPOINT).origin}/v2/vectordb/collections/describe`,
+        {
+          method: "POST",
+          headers: {
+            Authorization: `Bearer ${ZILLIZ_TOKEN}`,
+            "Content-Type": "application/json",
+            "Request-Timeout": "8",
+          },
+          body: JSON.stringify({ collectionName: ZILLIZ_COLLECTION }),
+          signal: AbortSignal.timeout(10000),
+        },
+      );
+      if (!response.ok) throw new Error("Could not inspect the Zilliz collection schema.");
+      const payload = await response.json();
+      if (payload?.code !== 0 && payload?.code !== undefined) {
+        throw new Error("Zilliz could not describe the configured collection.");
+      }
+      const sparseField = payload?.data?.fields?.find((field) =>
+        /sparse.*vector/i.test(field?.type || ""),
+      );
+      if (!sparseField?.name) {
+        throw new Error("The configured Zilliz collection has no sparse-vector field.");
+      }
+      return sparseField.name;
+    })();
   }
+  return sparseVectorFieldPromise;
+}
 
+async function searchZilliz(data, annsField, metricType, params = {}) {
   const outputFields = [
     ZILLIZ_TEXT_FIELD,
     "content_type",
@@ -178,11 +202,11 @@ async function retrieveKnowledge(query) {
       },
       body: JSON.stringify({
         collectionName: ZILLIZ_COLLECTION,
-        data: [vector],
-        annsField: ZILLIZ_VECTOR_FIELD,
+        data,
+        annsField,
         limit: ZILLIZ_TOP_K,
         outputFields,
-        searchParams: { metricType: "IP", params: { nprobe: 10 } },
+        searchParams: { metricType, params },
       }),
       signal: AbortSignal.timeout(10000),
     },
@@ -201,6 +225,50 @@ async function retrieveKnowledge(query) {
     contentTypeField: "content_type",
     limit: ZILLIZ_TOP_K,
   });
+}
+
+async function retrieveKnowledge(query) {
+  if (!hasCompleteZillizConfig) return { sources: [], status: "not_configured" };
+
+  const denseSearch = async () => {
+    const embeddingResult = await callOpenAI("embeddings", {
+      model: OPENAI_EMBEDDING_MODEL,
+      input: query,
+      dimensions: EMBEDDING_DIMENSIONS,
+    });
+    const vector = embeddingResult?.data?.[0]?.embedding;
+    if (!Array.isArray(vector) || vector.length === 0) {
+      throw new Error("OpenAI returned an invalid embedding.");
+    }
+    return searchZilliz([vector], ZILLIZ_VECTOR_FIELD, "IP", { nprobe: 10 });
+  };
+
+  const bm25Search = async () => {
+    const sparseField = await resolveSparseVectorField();
+    return searchZilliz([query], sparseField, "BM25");
+  };
+
+  const [denseResult, bm25Result] = await Promise.allSettled([
+    denseSearch(),
+    bm25Search(),
+  ]);
+  const denseOk = denseResult.status === "fulfilled";
+  const bm25Ok = bm25Result.status === "fulfilled";
+  if (!denseOk) console.warn("William dense retrieval channel failed.");
+  if (!bm25Ok) console.warn("William BM25 retrieval channel failed.");
+  if (!denseOk && !bm25Ok) {
+    throw new Error("Both Healthwise knowledge retrieval channels failed.");
+  }
+
+  const dense = denseOk ? denseResult.value : [];
+  const bm25 = bm25Ok ? bm25Result.value : [];
+  const sources = mergeHybridSearchResults(dense, bm25, ZILLIZ_TOP_K);
+  return {
+    sources,
+    status: denseOk && bm25Ok
+      ? sources.length > 0 ? "retrieved" : "no_results"
+      : "partial",
+  };
 }
 
 function formatContextForPrompt(chunks) {
@@ -392,9 +460,11 @@ const server = http.createServer(async (req, res) => {
     let retrievalStatus = "not_configured";
     if (hasCompleteZillizConfig) {
       try {
-        sources = (await retrieveKnowledge(searchQuery))
-          .filter((result) => result.text.trim().length > 20);
-        retrievalStatus = sources.length > 0 ? "retrieved" : "no_results";
+        const retrieval = await retrieveKnowledge(searchQuery);
+        sources = retrieval.sources.filter((result) => result.text.trim().length > 20);
+        retrievalStatus = sources.length > 0
+          ? retrieval.status
+          : retrieval.status === "partial" ? "partial" : "no_results";
       } catch {
         console.warn("William knowledge retrieval failed; continuing without retrieved passages.");
         retrievalStatus = "failed";

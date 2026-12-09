@@ -14,7 +14,10 @@ function scrollToLatest() {
 
 function retrievalMessage(status, count = 0) {
   if (status === "retrieved") {
-    return `${count} Healthwise passage${count === 1 ? "" : "s"} retrieved and supplied to William.`;
+    return `${count} Healthwise passage${count === 1 ? "" : "s"} retrieved with dense + BM25 search and supplied to William.`;
+  }
+  if (status === "partial") {
+    return `Only one retrieval channel worked; ${count} passage${count === 1 ? "" : "s"} from the available channel${count === 1 ? "" : "s"} supplied to William.`;
   }
   if (status === "no_results") {
     return "Zilliz search succeeded but found no matching passages. William was instructed not to use general medical knowledge.";
@@ -74,7 +77,10 @@ function addMessage(role, text, sources = [], retrievalStatus = null) {
       if (source.contentType) metadataParts.push(`Content type: ${source.contentType}`);
       if (source.page != null) metadataParts.push(`Page: ${source.page}`);
       if (source.chunkId) metadataParts.push(`Chunk ID: ${source.chunkId}`);
-      if (Number.isFinite(source.score)) metadataParts.push(`IP score: ${source.score.toFixed(4)}`);
+      if (source.retrievalMethod) metadataParts.push(`Matched by: ${source.retrievalMethod}`);
+      if (Number.isFinite(source.rrfScore)) metadataParts.push(`RRF rank: ${source.rrfScore.toFixed(4)}`);
+      if (Number.isFinite(source.denseScore)) metadataParts.push(`Dense IP: ${source.denseScore.toFixed(4)}`);
+      if (Number.isFinite(source.bm25Score)) metadataParts.push(`BM25: ${source.bm25Score.toFixed(4)}`);
       metadata.textContent = metadataParts.join(" · ") || "Zilliz returned no document metadata.";
 
       const passage = document.createElement("p");
@@ -83,10 +89,12 @@ function addMessage(role, text, sources = [], retrievalStatus = null) {
       details.append(summary, metadata, passage);
       sourceBlock.append(details);
     }
-    if (sources.some((source) => Number.isFinite(source.score))) {
+    if (sources.some((source) => Number.isFinite(source.rrfScore)
+      || Number.isFinite(source.denseScore)
+      || Number.isFinite(source.bm25Score))) {
       const scoreNote = document.createElement("p");
       scoreNote.className = "score-note";
-      scoreNote.textContent = "IP score is Zilliz’s raw inner-product score, not a confidence percentage.";
+      scoreNote.textContent = "Dense, BM25, and RRF values are retrieval ranking signals, not confidence percentages.";
       sourceBlock.append(scoreNote);
     }
     content.append(sourceBlock);

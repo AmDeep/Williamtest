@@ -36,6 +36,7 @@ h1 { margin: 0; font-size: clamp(27px, 4vw, 36px); letter-spacing: -.045em; line
 .typing { color: #7a888e; }
 .retrieval-status { margin-top: 11px; padding: 8px 10px; border-radius: 9px; color: #52636a; background: #eef2f3; font-size: 11px; line-height: 1.45; }
 .retrieval-retrieved { color: #285a52; background: #e7f1ee; }
+.retrieval-partial { color: #765b20; background: #f8f1df; }
 .retrieval-failed { color: #853b35; background: #f8ecea; }
 .retrieval-not_configured, .retrieval-no_results { color: #765b20; background: #f8f1df; }
 .sources { margin-top: 12px; padding-top: 10px; border-top: 1px solid #e5e9eb; color: #52636a; font-size: 12px; }

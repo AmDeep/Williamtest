@@ -7,13 +7,15 @@ It does not use a database or save chat messages. It does not include Healthwise
 ## What matches the current Healthwise chat
 
 - System prompt: the text in `prompts/william-system-prompt.md` is copied from `artifacts/api-server/src/lib/william-prompt.ts`.
-- Knowledge search: OpenAI `text-embedding-3-small`, 384 dimensions, followed by the configured Zilliz collection search.
+- Knowledge search: dense `text-embedding-3-small` vectors plus Zilliz BM25 full-text search, fused with reciprocal-rank fusion (RRF).
 - Zilliz schema: collection `william_knowledge`, vector field `dense_vector`, text field `chunk_text`, and source metadata `content_type`, `file_name`, `doc_type`, and `page`.
-- Search settings: inner product (`IP`), `nprobe: 10`, and up to 10 chunks for prompt grounding.
+- Search settings: dense inner product (`IP`), BM25 sparse search, RRF fusion, and up to 10 final chunks for prompt grounding.
 - Evidence display: expands each passage actually sent to William, with filename, document type, content type, page, chunk ID, and the raw IP score when Zilliz returns those fields.
 - Retrieval state: the chat visibly reports successful retrieval, no matches, search failure, or missing Zilliz configuration.
 - Retrieval query: the latest question plus up to four previous chat messages, matching the current Healthwise chat's context-building behavior.
 - Streaming: assistant text appears as the response arrives.
+
+On the first turn, William now answers a direct diabetes-education question when the prompt or retrieved passages support it, then asks for profile details when relevant. A greeting-only first turn still invites the user to share basic context.
 
 The app uses `gpt-6.2-sol` for chat by default. The current Healthwise chat route uses an older model; this starter uses a current OpenAI model while retaining William's prompt and retrieval behavior. Set `OPENAI_MODEL` in Render if you need a different model available to your API account.
 
@@ -62,11 +64,12 @@ Render supplies `PORT`; this app binds to `0.0.0.0`. `/healthz` reports only whe
 | `ZILLIZ_ENDPOINT` | Off when unset | HTTPS cluster endpoint from Zilliz Cloud |
 | `ZILLIZ_TOKEN` | Off when unset | Zilliz API key with read/search access |
 | `ZILLIZ_COLLECTION` | `william_knowledge` | Healthwise knowledge collection |
-| `ZILLIZ_VECTOR_FIELD` | `dense_vector` | Vector field in the existing collection |
+| `ZILLIZ_VECTOR_FIELD` | `dense_vector` | Dense vector field in the existing collection |
+| `ZILLIZ_SPARSE_VECTOR_FIELD` | Auto-detected | BM25 sparse vector field; set explicitly if schema describe is not permitted |
 | `ZILLIZ_TEXT_FIELD` | `chunk_text` | Retrieved passage field |
 | `ZILLIZ_SOURCE_FIELD` | `file_name` | Source label shown beneath answers |
 
-Set both `ZILLIZ_ENDPOINT` and `ZILLIZ_TOKEN` together. The collection and field defaults match the current Healthwise `searchSimilarChunks` implementation. If your deployed Zilliz schema differs, update the matching environment variables and verify the vector dimension before deployment.
+Set both `ZILLIZ_ENDPOINT` and `ZILLIZ_TOKEN` together. Dense search uses the configured dense vector field. BM25 search uses a sparse-vector field detected from the collection schema, or the explicit `ZILLIZ_SPARSE_VECTOR_FIELD` value when set. The collection must have a BM25 function/index configured for raw-text sparse search. If the token cannot describe the schema, set the exact sparse field name in Render. If the BM25 search fails but dense search works, William continues with dense results and the UI marks retrieval as partial.
 
 ## Verify
 
@@ -75,9 +78,9 @@ npm test
 curl -i http://localhost:10000/healthz
 ```
 
-There are six offline tests for input validation, the streamed William chat flow, evidence metadata, and Zilliz search failures. They do not call the OpenAI or Zilliz services.
+There are seven offline tests for input validation, the streamed William chat flow, hybrid search/RRF, evidence metadata, and Zilliz search failures. They do not call the OpenAI or Zilliz services.
 
-The displayed IP score is a raw inner-product similarity value, not a probability or calibrated confidence score.
+Displayed dense, BM25, and RRF values are search-ranking signals, not probabilities or calibrated confidence scores.
 
 ## Security and operating limits
 

@@ -16,6 +16,7 @@ process.env.ZILLIZ_SOURCE_FIELD = "file_name";
 const realFetch = globalThis.fetch;
 const providerRequests = [];
 let simulateZillizFailure = false;
+let simulateSparseFailure = false;
 
 globalThis.fetch = async (input, init = {}) => {
   const url = String(input);
@@ -25,21 +26,69 @@ globalThis.fetch = async (input, init = {}) => {
   if (url === "https://api.openai.com/v1/embeddings") {
     return Response.json({ data: [{ embedding: Array(384).fill(0.125) }] });
   }
+  if (url === "https://unit-test.serverless.example/v2/vectordb/collections/describe") {
+    return Response.json({
+      code: 0,
+      data: {
+        fields: [
+          { name: "dense_vector", type: "FloatVector" },
+          { name: "sparse_terms", type: "SparseFloatVector" },
+        ],
+      },
+    });
+  }
   if (url === "https://unit-test.serverless.example/v2/vectordb/entities/search") {
     if (simulateZillizFailure) {
       return Response.json({ code: 1100, message: "Mocked Zilliz failure" });
     }
+    if (body.annsField === "sparse_terms" && simulateSparseFailure) {
+      return Response.json({ code: 1100, message: "Mocked BM25 failure" });
+    }
+    if (body.annsField === "sparse_terms") {
+      return Response.json({
+        code: 0,
+        data: [
+          {
+            id: "shared-chunk",
+            distance: 8.1,
+            chunk_text: "Shared HealthWise passage for diabetes education.",
+            file_name: "shared-guide.pdf",
+            doc_type: "guideline",
+            content_type: "application/pdf",
+            page: 3,
+          },
+          {
+            id: "sparse-only",
+            distance: 7.4,
+            chunk_text: "BM25-only HealthWise passage about glucose education.",
+            file_name: "terms-guide.pdf",
+            doc_type: "guide",
+            page: 8,
+          },
+        ],
+      });
+    }
     return Response.json({
       code: 0,
-      data: [{
-        id: "chunk-17",
-        distance: 0.9382,
-        chunk_text: "HealthWise knowledge passage for diabetes education and support.",
-        file_name: "william-guide.pdf",
-        doc_type: "guideline",
-        content_type: "application/pdf",
-        page: 7,
-      }],
+      data: [
+        {
+          id: "shared-chunk",
+          distance: 0.9382,
+          chunk_text: "Shared HealthWise passage for diabetes education.",
+          file_name: "shared-guide.pdf",
+          doc_type: "guideline",
+          content_type: "application/pdf",
+          page: 3,
+        },
+        {
+          id: "dense-only",
+          distance: 0.81,
+          chunk_text: "Dense-only HealthWise passage about diabetes support.",
+          file_name: "dense-guide.pdf",
+          doc_type: "guide",
+          page: 6,
+        },
+      ],
     });
   }
   if (url === "https://api.openai.com/v1/responses") {
@@ -99,33 +148,49 @@ test("chat streams William responses, shows evidence, and flags failed Zilliz re
   const stream = await response.text();
   assert.match(stream, /Hi, I’m William\./);
   assert.match(stream, /"type":"done"/);
-  assert.match(stream, /william-guide\.pdf/);
+  assert.match(stream, /shared-guide\.pdf/);
   const events = parseEvents(stream);
   const retrievalEvent = events.find((event) => event.type === "retrieval" && event.status !== "searching");
-  assert.deepEqual(retrievalEvent, { type: "retrieval", status: "retrieved", count: 1 });
+  assert.deepEqual(retrievalEvent, { type: "retrieval", status: "retrieved", count: 3 });
   const doneEvent = events.find((event) => event.type === "done");
   assert.equal(doneEvent.retrievalStatus, "retrieved");
+  assert.equal(doneEvent.sources.length, 3);
   assert.deepEqual(doneEvent.sources[0], {
-    text: "HealthWise knowledge passage for diabetes education and support.",
-    source: "william-guide.pdf",
+    text: "Shared HealthWise passage for diabetes education.",
+    source: "shared-guide.pdf",
     docType: "guideline",
     contentType: "application/pdf",
-    page: 7,
-    chunkId: "chunk-17",
-    score: 0.9382,
+    page: 3,
+    chunkId: "shared-chunk",
+    score: 2 / 61,
+    denseScore: 0.9382,
+    bm25Score: 8.1,
+    denseRank: 1,
+    bm25Rank: 1,
+    rrfScore: 2 / 61,
+    retrievalMethod: "dense+bm25",
   });
 
   const embedding = providerRequests.find((request) => request.url.endsWith("/embeddings"));
   assert.equal(embedding.body.model, "text-embedding-3-small");
   assert.equal(embedding.body.dimensions, 384);
 
-  const search = providerRequests.find((request) => request.url.endsWith("/entities/search"));
-  assert.equal(search.body.collectionName, "william_knowledge");
-  assert.equal(search.body.annsField, "dense_vector");
-  assert.equal(search.body.limit, 10);
-  assert.deepEqual(search.body.searchParams, {
+  const searchRequests = providerRequests.filter((request) => request.url.endsWith("/entities/search"));
+  const denseSearch = searchRequests.find((request) => request.body.annsField === "dense_vector");
+  const bm25Search = searchRequests.find((request) => request.body.annsField === "sparse_terms");
+  assert.equal(denseSearch.body.collectionName, "william_knowledge");
+  assert.equal(denseSearch.body.limit, 10);
+  assert.deepEqual(denseSearch.body.searchParams, {
     metricType: "IP",
     params: { nprobe: 10 },
+  });
+  assert.deepEqual(bm25Search.body, {
+    collectionName: "william_knowledge",
+    data: ["I feel overwhelmed about diabetes."],
+    annsField: "sparse_terms",
+    limit: 10,
+    outputFields: ["chunk_text", "content_type", "file_name", "doc_type", "page"],
+    searchParams: { metricType: "BM25", params: {} },
   });
 
   const answer = providerRequests.find((request) => request.url.endsWith("/responses"));
@@ -136,8 +201,9 @@ test("chat streams William responses, shows evidence, and flags failed Zilliz re
   assert.equal(answer.body.instructions, williamPrompt.trim());
   assert.equal(answer.body.store, false);
   assert.equal(answer.body.stream, true);
+  assert.match(answer.body.instructions, /answer a direct diabetes-education question/);
   assert.match(answer.body.input.at(-1).content, /## Relevant Knowledge/);
-  assert.match(answer.body.input.at(-1).content, /HealthWise knowledge passage for diabetes education and support\./);
+  assert.match(answer.body.input.at(-1).content, /Shared HealthWise passage for diabetes education\./);
   assert.match(answer.body.input.at(-1).content, /I feel overwhelmed about diabetes\./);
 
   simulateZillizFailure = true;
@@ -156,4 +222,22 @@ test("chat streams William responses, shows evidence, and flags failed Zilliz re
   const failedDone = failedEvents.find((event) => event.type === "done");
   assert.equal(failedDone.retrievalStatus, "failed");
   assert.deepEqual(failedDone.sources, []);
+
+  simulateZillizFailure = false;
+  simulateSparseFailure = true;
+  const partialSearchResponse = await realFetch(`http://127.0.0.1:${address.port}/api/chat`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      messages: [{ role: "user", content: "Tell me about diabetes support." }],
+    }),
+  });
+  const partialEvents = parseEvents(await partialSearchResponse.text());
+  const partialRetrieval = partialEvents.find(
+    (event) => event.type === "retrieval" && event.status !== "searching",
+  );
+  assert.deepEqual(partialRetrieval, { type: "retrieval", status: "partial", count: 2 });
+  const partialDone = partialEvents.find((event) => event.type === "done");
+  assert.equal(partialDone.retrievalStatus, "partial");
+  assert.equal(partialDone.sources[0].retrievalMethod, "dense");
 });

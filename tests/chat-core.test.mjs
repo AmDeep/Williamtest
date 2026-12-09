@@ -2,6 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import {
   extractResponseText,
+  mergeHybridSearchResults,
   normalizeSearchResults,
   validateMessages,
 } from "../lib/chat-core.mjs";
@@ -100,4 +101,27 @@ test("Zilliz application-level errors are rejected", () => {
       limit: 4,
     },
   ));
+});
+
+test("hybrid retrieval uses reciprocal-rank fusion and deduplicates shared chunks", () => {
+  const results = mergeHybridSearchResults(
+    [
+      { text: "shared passage", source: "guide.pdf", page: 1, chunkId: "shared", score: 0.9 },
+      { text: "dense passage", source: "guide.pdf", page: 2, chunkId: "dense", score: 0.7 },
+    ],
+    [
+      { text: "shared passage", source: "guide.pdf", page: 1, chunkId: "shared", score: 8.1 },
+      { text: "sparse passage", source: "other.pdf", page: 3, chunkId: "sparse", score: 7.2 },
+    ],
+    3,
+  );
+
+  assert.equal(results.length, 3);
+  assert.equal(results[0].chunkId, "shared");
+  assert.equal(results[0].retrievalMethod, "dense+bm25");
+  assert.equal(results[0].denseScore, 0.9);
+  assert.equal(results[0].bm25Score, 8.1);
+  assert.equal(results[0].rrfScore, 2 / 61);
+  assert.equal(results[1].chunkId, "dense");
+  assert.equal(results[2].chunkId, "sparse");
 });
