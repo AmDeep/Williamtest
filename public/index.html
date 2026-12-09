@@ -1,0 +1,52 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="description" content="A lightweight chat assistant grounded in your connected knowledge base.">
+    <meta name="theme-color" content="#f4f6f8">
+    <title>Knowledge Chat</title>
+    <link rel="stylesheet" href="/styles.css">
+    <script src="/app.js" defer></script>
+  </head>
+  <body>
+    <main class="layout">
+      <header class="topbar">
+        <a class="brand" href="/" aria-label="Knowledge Chat home">
+          <span class="brand-mark" aria-hidden="true">K</span>
+          <span>Knowledge Chat</span>
+        </a>
+        <button id="new-chat" class="new-chat" type="button">New chat</button>
+      </header>
+
+      <section class="chat-shell" aria-label="Chat assistant">
+        <div class="chat-heading">
+          <p class="eyebrow">YOUR KNOWLEDGE ASSISTANT</p>
+          <h1>How can I help?</h1>
+          <p class="subheading">Ask a question. Connected knowledge is searched when available.</p>
+        </div>
+
+        <div id="messages" class="messages" role="log" aria-live="polite" aria-relevant="additions">
+          <article class="message assistant-message">
+            <div class="avatar" aria-hidden="true">K</div>
+            <div class="message-content">
+              <p>Hello. What would you like to know?</p>
+            </div>
+          </article>
+        </div>
+
+        <form id="chat-form" class="composer">
+          <label class="sr-only" for="message-input">Your message</label>
+          <textarea id="message-input" name="message" rows="1" maxlength="4000"
+            placeholder="Ask a question…" required></textarea>
+          <button id="send-button" class="send-button" type="submit" aria-label="Send message">
+            <svg viewBox="0 0 24 24" aria-hidden="true">
+              <path d="M4 12 20 4l-5 16-3-7-8-1Zm8 1 8-9" />
+            </svg>
+          </button>
+          <p class="privacy-note">This chat is not saved. Closing or refreshing this tab clears it.</p>
+        </form>
+      </section>
+    </main>
+  </body>
+</html>
